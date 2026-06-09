@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>集中作業 BPM ピッカー | アプリ工場 #455</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .task-active { background: #4338ca; color: white; border-color: #4338ca; }
+  .beat-dot { width: 18px; height: 18px; border-radius: 9999px; background: #cbd5e1; transition: background 0.05s, transform 0.05s; }
+  .beat-on { background: #f59e0b; transform: scale(1.4); }
+  .beat-accent { background: #dc2626; transform: scale(1.6); }
+</style>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen">
+<div class="max-w-4xl mx-auto p-4 sm:p-6">
+  <header class="mb-6">
+    <h1 class="text-2xl sm:text-3xl font-bold text-slate-900">集中作業 BPM ピッカー</h1>
+    <p class="text-sm text-slate-600 mt-1">タスクタイプから推奨 BPM を提示・メトロノーム + 25 分タイマー</p>
+  </header>
+
+  <!-- タスクタイプ -->
+  <section class="bg-white rounded-lg shadow p-4 mb-4">
+    <h2 class="font-bold text-lg mb-2">タスクタイプを選択</h2>
+    <div id="task-grid" class="grid grid-cols-2 sm:grid-cols-5 gap-2"></div>
+    <p class="text-sm text-slate-600 mt-3">推奨 BPM: <span id="rec-bpm" class="font-bold text-indigo-700">--</span></p>
+  </section>
+
+  <!-- BPM コントロール -->
+  <section class="bg-white rounded-lg shadow p-4 mb-4">
+    <div class="flex flex-col sm:flex-row sm:items-center gap-4 mb-3">
+      <div class="flex-1">
+        <label for="bpm" class="block text-sm font-semibold mb-1">BPM</label>
+        <input id="bpm" type="range" min="40" max="200" value="90" class="w-full">
+      </div>
+      <div class="text-4xl font-bold text-indigo-700 tabular-nums w-24 text-center"><span id="bpm-val">90</span></div>
+    </div>
+    <div class="flex flex-wrap items-center gap-3 mb-3">
+      <label class="text-sm flex items-center gap-2">
+        拍子:
+        <select id="meter" class="px-2 py-1 border border-slate-300 rounded">
+          <option value="2">2/4</option>
+          <option value="3">3/4</option>
+          <option value="4" selected>4/4</option>
+          <option value="6">6/8</option>
+          <option value="8">8/8</option>
+        </select>
+      </label>
+      <label class="text-sm flex items-center gap-2">
+        音色:
+        <select id="sound" class="px-2 py-1 border border-slate-300 rounded">
+          <option value="click">クリック音</option>
+          <option value="wood">木魚風</option>
+        </select>
+      </label>
+      <label class="text-sm flex items-center gap-2">
+        音量:
+        <input id="vol" type="range" min="0" max="100" value="50" class="w-28">
+      </label>
+    </div>
+    <div id="beats" class="flex gap-3 mb-3 justify-center"></div>
+    <div class="flex gap-2">
+      <button id="metro-btn" class="flex-1 px-4 py-3 bg-indigo-700 hover:bg-indigo-800 text-white rounded font-bold">メトロノーム開始</button>
+    </div>
+  </section>
+
+  <!-- ポモドーロタイマー -->
+  <section class="bg-white rounded-lg shadow p-4 mb-4">
+    <h2 class="font-bold text-lg mb-2">集中ブロック (25 分)</h2>
+    <div class="text-6xl font-bold text-center tabular-nums my-3 text-slate-900" id="timer-display">25:00</div>
+    <div class="w-full bg-slate-200 rounded-full h-2 mb-3 overflow-hidden">
+      <div id="timer-bar" class="bg-emerald-500 h-2 rounded-full" style="width:0%"></div>
+    </div>
+    <div class="flex gap-2">
+      <button id="timer-start" class="flex-1 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-medium">開始</button>
+      <button id="timer-pause" class="flex-1 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded font-medium" disabled>一時停止</button>
+      <button id="timer-reset" class="flex-1 px-4 py-2 bg-slate-500 hover:bg-slate-600 text-white rounded font-medium">リセット</button>
+    </div>
+    <p class="text-xs text-slate-500 mt-2">完了セッション数: <span id="sess-count" class="font-bold">0</span></p>
+  </section>
+
+  <footer class="text-center text-xs text-slate-500 mt-8 py-4">アプリ工場 #455</footer>
+</div>
+
+<script>
+const STORAGE_KEY = 'focusbpm_v1';
+const TASKS = [
+  { id: 'code', label: 'コーディング', min: 60,  max: 90,  rec: 75 },
+  { id: 'write', label: '執筆',       min: 50,  max: 80,  rec: 65 },
+  { id: 'read',  label: '読書',       min: 55,  max: 75,  rec: 60 },
+  { id: 'admin', label: '事務',       min: 90,  max: 130, rec: 110 },
+  { id: 'medit', label: '瞑想',       min: 50,  max: 65,  rec: 55 },
+];
+
+let state = {
+  task: 'code',
+  bpm: 75,
+  meter: 4,
+  sound: 'click',
+  vol: 50,
+  sessions: 0
+};
+
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    if (s) state = { ...state, ...s };
+  } catch(e) {}
+}
+function persist() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+
+// タスクタイプボタン描画
+function renderTasks() {
+  const grid = document.getElementById('task-grid');
+  grid.innerHTML = TASKS.map(t => `
+    <button data-tid="${t.id}"
+      class="task-btn px-3 py-3 rounded border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium ${state.task===t.id?'task-active':''}">
+      ${t.label}<br><span class="text-xs opacity-75">${t.min}-${t.max}</span>
+    </button>`).join('');
+  grid.querySelectorAll('.task-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      state.task = b.dataset.tid;
+      const t = TASKS.find(x=>x.id===state.task);
+      state.bpm = t.rec;
+      persist();
+      renderTasks();
+      updateBpmUI();
+    });
+  });
+  const t = TASKS.find(x=>x.id===state.task);
+  document.getElementById('rec-bpm').textContent = t ? `${t.min}-${t.max} (推奨 ${t.rec})` : '--';
+}
+
+function updateBpmUI() {
+  document.getElementById('bpm').value = state.bpm;
+  document.getElementById('bpm-val').textContent = state.bpm;
+  document.getElementById('meter').value = state.meter;
+  document.getElementById('sound').value = state.sound;
+  document.getElementById('vol').value = state.vol;
+  renderBeats();
+}
+
+function renderBeats() {
+  const b = document.getElementById('beats');
+  const m = +state.meter;
+  let html = '';
+  for (let i=0; i<m; i++) html += `<div class="beat-dot" data-beat="${i}"></div>`;
+  b.innerHTML = html;
+}
+
+function flashBeat(idx, isAccent) {
+  document.querySelectorAll('#beats .beat-dot').forEach((d, i) => {
+    d.classList.toggle('beat-on', i===idx && !isAccent);
+    d.classList.toggle('beat-accent', i===idx && isAccent);
+  });
+  setTimeout(() => {
+    document.querySelectorAll('#beats .beat-dot').forEach(d => { d.classList.remove('beat-on','beat-accent'); });
+  }, 100);
+}
+
+// Web Audio Metronome
+let audioCtx = null;
+let metroRunning = false;
+let nextNoteTime = 0;
+let beatIdx = 0;
+let schedulerId = null;
+const LOOKAHEAD = 25.0;       // ms
+const SCHEDULE_AHEAD = 0.1;   // sec
+
+function ensureCtx() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+function scheduleClick(time, isAccent) {
+  const vol = state.vol / 100;
+  if (state.sound === 'click') {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.value = isAccent ? 1500 : 800;
+    gain.gain.setValueAtTime(vol * 0.4, time);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.05);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(time);
+    osc.stop(time + 0.06);
+  } else {
+    // 木魚風: 短い減衰 + バンドパス
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    const bp = audioCtx.createBiquadFilter();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isAccent ? 380 : 280, time);
+    osc.frequency.exponentialRampToValueAtTime(isAccent ? 100 : 80, time + 0.08);
+    bp.type = 'bandpass';
+    bp.frequency.value = 400;
+    bp.Q.value = 4;
+    gain.gain.setValueAtTime(vol * 0.6, time);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.12);
+    osc.connect(bp).connect(gain).connect(audioCtx.destination);
+    osc.start(time);
+    osc.stop(time + 0.15);
+  }
+  // ビジュアル
+  const delay = (time - audioCtx.currentTime) * 1000;
+  const captureBeat = beatIdx;
+  setTimeout(() => flashBeat(captureBeat, isAccent), Math.max(0, delay));
+}
+
+function schedulerLoop() {
+  while (nextNoteTime < audioCtx.currentTime + SCHEDULE_AHEAD) {
+    const isAccent = (beatIdx === 0);
+    scheduleClick(nextNoteTime, isAccent);
+    nextNoteTime += 60.0 / state.bpm;
+    beatIdx = (beatIdx + 1) % state.meter;
+  }
+  schedulerId = setTimeout(schedulerLoop, LOOKAHEAD);
+}
+
+function startMetro() {
+  ensureCtx();
+  metroRunning = true;
+  beatIdx = 0;
+  nextNoteTime = audioCtx.currentTime + 0.05;
+  schedulerLoop();
+  document.getElementById('metro-btn').textContent = 'メトロノーム停止';
+  document.getElementById('metro-btn').classList.replace('bg-indigo-700','bg-red-600');
+  document.getElementById('metro-btn').classList.replace('hover:bg-indigo-800','hover:bg-red-700');
+}
+function stopMetro() {
+  metroRunning = false;
+  if (schedulerId) clearTimeout(schedulerId);
+  schedulerId = null;
+  document.getElementById('metro-btn').textContent = 'メトロノーム開始';
+  document.getElementById('metro-btn').classList.replace('bg-red-600','bg-indigo-700');
+  document.getElementById('metro-btn').classList.replace('hover:bg-red-700','hover:bg-indigo-800');
+  document.querySelectorAll('#beats .beat-dot').forEach(d => { d.classList.remove('beat-on','beat-accent'); });
+}
+
+// Pomodoro Timer
+const TIMER_TOTAL = 25 * 60;
+let timerLeft = TIMER_TOTAL;
+let timerRunning = false;
+let timerIv = null;
+
+function fmt(s) {
+  const m = Math.floor(s/60), ss = s%60;
+  return String(m).padStart(2,'0') + ':' + String(ss).padStart(2,'0');
+}
+function renderTimer() {
+  document.getElementById('timer-display').textContent = fmt(timerLeft);
+  document.getElementById('timer-bar').style.width = ((TIMER_TOTAL-timerLeft)/TIMER_TOTAL*100).toFixed(1) + '%';
+  document.getElementById('sess-count').textContent = state.sessions;
+}
+function tick() {
+  timerLeft--;
+  if (timerLeft <= 0) {
+    timerLeft = 0;
+    pauseTimer();
+    state.sessions++;
+    persist();
+    renderTimer();
+    // 完了音
+    ensureCtx();
+    for (let i=0;i<3;i++) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = 880;
+      const t = audioCtx.currentTime + i*0.25;
+      g.gain.setValueAtTime(0.3, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t); o.stop(t + 0.22);
+    }
+    alert('25 分集中ブロック完了！');
+    return;
+  }
+  renderTimer();
+}
+function startTimer() {
+  if (timerRunning) return;
+  ensureCtx();
+  timerRunning = true;
+  timerIv = setInterval(tick, 1000);
+  document.getElementById('timer-start').disabled = true;
+  document.getElementById('timer-pause').disabled = false;
+}
+function pauseTimer() {
+  timerRunning = false;
+  if (timerIv) clearInterval(timerIv);
+  timerIv = null;
+  document.getElementById('timer-start').disabled = false;
+  document.getElementById('timer-pause').disabled = true;
+}
+function resetTimer() {
+  pauseTimer();
+  timerLeft = TIMER_TOTAL;
+  renderTimer();
+}
+
+// events
+document.getElementById('bpm').addEventListener('input', e => {
+  state.bpm = +e.target.value;
+  document.getElementById('bpm-val').textContent = state.bpm;
+  persist();
+});
+document.getElementById('meter').addEventListener('change', e => {
+  state.meter = +e.target.value;
+  persist();
+  renderBeats();
+  beatIdx = 0;
+});
+document.getElementById('sound').addEventListener('change', e => {
+  state.sound = e.target.value; persist();
+});
+document.getElementById('vol').addEventListener('input', e => {
+  state.vol = +e.target.value; persist();
+});
+document.getElementById('metro-btn').addEventListener('click', () => {
+  metroRunning ? stopMetro() : startMetro();
+});
+document.getElementById('timer-start').addEventListener('click', startTimer);
+document.getElementById('timer-pause').addEventListener('click', pauseTimer);
+document.getElementById('timer-reset').addEventListener('click', resetTimer);
+
+load();
+renderTasks();
+updateBpmUI();
+renderTimer();
+</script>
+</body>
+</html>
